@@ -1,0 +1,343 @@
+# ==============================================================================
+# Project: lazy-ai/
+# ==============================================================================
+
+# path: lazy-ai/render.yaml
+# This file automates the entire deployment on the Render platform.
+services:
+  # Frontend Service (Next.js)
+  - type: web
+    name: lazy-ai-frontend
+    env: node
+    rootDir: ./frontend
+    plan: free
+    buildCommand: "npm install && npm run build"
+    startCommand: "npm start"
+    envVars:
+      - key: BACKEND_API_URL
+        fromService:
+          type: web
+          name: lazy-ai-backend
+          property: url
+
+  # Backend Service (FastAPI)
+  - type: web
+    name: lazy-ai-backend
+    env: docker
+    rootDir: ./backend
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    envVars:
+      - key: MODEL_PIPELINE_URL
+        fromService:
+          type: web
+          name: lazy-ai-model-pipeline
+          property: url
+
+  # Model Pipeline Service (FastAPI)
+  - type: web
+    name: lazy-ai-model-pipeline
+    env: docker
+    rootDir: ./model-pipeline
+    plan: free
+    dockerfilePath: ./model-pipeline/Dockerfile
+
+# ==============================================================================
+# path: lazy-ai/.gitignore
+# ==============================================================================
+# Python
+__pycache__/
+*.pyc
+.env
+venv/
+.pytest_cache/
+
+# Node.js
+node_modules/
+.next/
+dist/
+build/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# IDEs
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+
+# ==============================================================================
+# path: lazy-ai/README.md
+# ==============================================================================
+# Lazy AI - The Guided Learning Platform
+
+A student-centered tutoring assistant that never gives direct answers.
+
+- **Frontend:** `https://your-frontend-url.onrender.com`
+- **Backend API:** `https://your-backend-url.onrender.com`
+
+Deployed from GitHub using Render.
+
+# ==============================================================================
+# Directory: lazy-ai/backend/
+# ==============================================================================
+
+# path: lazy-ai/backend/Dockerfile
+FROM python:3.11-slim
+WORKDIR /app
+RUN pip install poetry
+COPY poetry.lock pyproject.toml ./
+RUN poetry config virtualenvs.create false && poetry install --no-root --no-dev
+COPY . .
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+# path: lazy-ai/backend/pyproject.toml
+[tool.poetry]
+name = "lazy-ai-backend"
+version = "0.1.0"
+description = ""
+authors = ["Your Name <you@example.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.11"
+fastapi = "^0.104.1"
+uvicorn = {extras = ["standard"], version = "^0.24.0"}
+requests = "^2.31.0"
+
+[build-system]
+requires = ["poetry-core>=1.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+# path: lazy-ai/backend/app/main.py
+from fastapi import FastAPI
+from .api.v1.endpoints import conversation
+app = FastAPI(title="Lazy AI Backend")
+app.include_router(conversation.router, prefix="/v1/conversation", tags=["conversation"])
+@app.get("/")
+def read_root():
+    return {"message": "Welcome to the Lazy AI Backend"}
+
+# path: lazy-ai/backend/app/api/v1/schemas.py
+from pydantic import BaseModel
+from typing import List, Optional, Dict, Any
+class ConversationRequest(BaseModel):
+    user_id: str
+    message: str
+    context_id: Optional[str] = None
+class Reference(BaseModel):
+    citation: str
+    url: Optional[str] = None
+class ConversationResponse(BaseModel):
+    guidance: List[str]
+    references: List[Reference]
+    student_skeleton: Dict[str, Any]
+    warnings: List[str]
+    meta: Dict[str, Any]
+
+# path: lazy-ai/backend/app/api/v1/endpoints/conversation.py
+import os
+import requests
+from fastapi import APIRouter, HTTPException
+from .. import schemas
+router = APIRouter()
+MODEL_PIPELINE_URL = os.getenv("MODEL_PIPELINE_URL")
+@router.post("/", response_model=schemas.ConversationResponse)
+async def handle_conversation(request: schemas.ConversationRequest):
+    if not MODEL_PIPELINE_URL:
+        raise HTTPException(status_code=500, detail="Model pipeline URL is not configured.")
+    try:
+        response = requests.post(f"{MODEL_PIPELINE_URL}/v1/process", json={"message": request.message})
+        response.raise_for_status()
+        return schemas.ConversationResponse(**response.json())
+    except requests.exceptions.RequestException as e:
+        raise HTTPException(status_code=503, detail=f"Model pipeline service unavailable: {e}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"An internal error occurred: {e}")
+
+# ==============================================================================
+# Directory: lazy-ai/model-pipeline/
+# ==============================================================================
+
+# path: lazy-ai/model-pipeline/Dockerfile
+FROM python:3.11-slim
+WORKDIR /app
+RUN pip install poetry
+COPY poetry.lock pyproject.toml ./
+RUN poetry config virtualenvs.create false && poetry install --no-root --no-dev
+COPY . .
+EXPOSE 8001
+CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8001"]
+
+# path: lazy-ai/model-pipeline/pyproject.toml
+[tool.poetry]
+name = "lazy-ai-model-pipeline"
+version = "0.1.0"
+description = ""
+authors = ["Your Name <you@example.com>"]
+[tool.poetry.dependencies]
+python = "^3.11"
+fastapi = "^0.104.1"
+uvicorn = {extras = ["standard"], version = "^0.24.0"}
+[build-system]
+requires = ["poetry-core>=1.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+# path: lazy-ai/model-pipeline/src/main.py
+from fastapi import FastAPI
+from pydantic import BaseModel
+from .no_answer_transform import transform_response
+app = FastAPI(title="Lazy AI Model Pipeline")
+class ProcessRequest(BaseModel):
+    message: str
+@app.post("/v1/process")
+def process_message(request: ProcessRequest):
+    simulated_llm_output = "The main cause was a combination of factors."
+    transformed_output = transform_response(request.message, simulated_llm_output)
+    return transformed_output
+
+# path: lazy-ai/model-pipeline/src/no_answer_transform.py
+def transform_response(original_query: str, llm_output: str) -> dict:
+    return {
+        "guidance": [
+            "That's a great question! Let's break down the key factors.",
+            "Start by exploring the economic instability of the late empire.",
+            "Next, research the military challenges, including reliance on mercenaries.",
+        ],
+        "references": [
+            {"citation": "Gibbon, E. (1776). The History of the Decline and Fall of the Roman Empire.", "url": "https://example.com/gibbon"},
+        ],
+        "student_skeleton": {
+            "title": "The Multifaceted Decline of the Roman Empire",
+            "introduction": "State your thesis about multiple contributing factors.",
+            "body_paragraph_1": "Focus on economic issues.",
+        },
+        "warnings": ["Avoid attributing the fall to a single cause."],
+        "meta": {"source_confidence": 0.95, "transform_applied": True}
+    }
+
+# ==============================================================================
+# Directory: lazy-ai/frontend/
+# ==============================================================================
+
+# path: lazy-ai/frontend/package.json
+{
+  "name": "lazy-ai-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": { "dev": "next dev", "build": "next build", "start": "next start", "lint": "next lint" },
+  "dependencies": { "react": "^18", "react-dom": "^18", "next": "14.2.4", "axios": "^1.7.2" },
+  "devDependencies": { "typescript": "^5", "@types/node": "^20", "@types/react": "^18", "@types/react-dom": "^18", "postcss": "^8", "tailwindcss": "^3.4.1", "eslint": "^8", "eslint-config-next": "14.2.4" }
+}
+
+# path: lazy-ai/frontend/next.config.mjs
+/** @type {import('next').NextConfig} */
+const nextConfig = {};
+export default nextConfig;
+
+# path: lazy-ai/frontend/postcss.config.js
+module.exports = {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+}
+
+# path: lazy-ai/frontend/tailwind.config.ts
+import type { Config } from 'tailwindcss'
+const config: Config = {
+  content: ['./src/app/**/*.{js,ts,jsx,tsx,mdx}'],
+  theme: { extend: { fontFamily: { sans: ['Inter', 'sans-serif'], serif: ['Merriweather', 'serif'] } } },
+  plugins: [],
+}
+export default config
+
+# path: lazy-ai/frontend/tsconfig.json
+{
+  "compilerOptions": { "target": "es5", "lib": ["dom", "dom.iterable", "esnext"], "allowJs": true, "skipLibCheck": true, "strict": true, "noEmit": true, "esModuleInterop": true, "module": "esnext", "moduleResolution": "bundler", "resolveJsonModule": true, "isolatedModules": true, "jsx": "preserve", "incremental": true, "plugins": [{ "name": "next" }], "paths": { "@/*": ["./src/*"] } },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}
+
+# path: lazy-ai/frontend/src/app/globals.css
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Merriweather:wght@700&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+# path: lazy-ai/frontend/src/app/layout.tsx
+import type { Metadata } from 'next'
+import './globals.css'
+export const metadata: Metadata = { title: 'Lazy AI', description: 'Learn by doing, guided by evidence.' }
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en">
+      <body>{children}</body>
+    </html>
+  )
+}
+
+# path: lazy-ai/frontend/src/app/page.tsx
+'use client';
+import { useState } from 'react';
+import axios from 'axios';
+interface ApiResponse { guidance: string[]; references: { citation: string; url?: string }[]; student_skeleton: Record<string, string>; warnings: string[]; }
+export default function Home() {
+  const [prompt, setPrompt] = useState<string>('');
+  const [response, setResponse] = useState<ApiResponse | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!prompt.trim()) return;
+    setIsLoading(true); setError(null); setResponse(null);
+    try {
+      const result = await axios.post('/api/conversation', { user_id: 'deploy-user', message: prompt });
+      setResponse(result.data);
+    } catch (err) { setError('Failed to get a response from the backend.'); } 
+    finally { setIsLoading(false); }
+  };
+  return (
+    <main style={{ backgroundColor: '#F5EFE6', color: '#2A2A2A' }} className="flex min-h-screen flex-col items-center p-6 sm:p-12 font-sans">
+      <div className="w-full max-w-4xl">
+        <header className="text-center mb-10">
+          <h1 style={{ color: '#3D2B1F' }} className="text-4xl sm:text-5xl font-bold font-serif">Lazy AI</h1>
+          <p style={{ color: '#8B5A2B' }} className="mt-2 text-lg">Learn by doing, guided by evidence.</p>
+        </header>
+        <div className="bg-white/50 shadow-lg rounded-lg p-6 backdrop-blur-sm">
+          <form onSubmit={handleSubmit}>
+            <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="e.g., What was the main cause of the fall of the Roman Empire?" className="w-full p-3 border rounded-md" style={{ borderColor: '#8B5A2B', backgroundColor: '#F5EFE6' }} rows={3} />
+            <button type="submit" disabled={isLoading} className="w-full mt-4 text-white font-bold py-3 px-4 rounded-md transition-all disabled:opacity-50" style={{ backgroundColor: '#3D2B1F' }}>{isLoading ? 'Thinking...' : 'Get Guidance'}</button>
+          </form>
+        </div>
+        {error && <div className="mt-6 bg-red-100 border-l-4 border-red-500 text-red-700 p-4 rounded-md">{error}</div>}
+        {response && <div className="mt-8 space-y-6">{Object.entries(response).map(([key, value]) => value.length > 0 || Object.keys(value).length > 0 ? <ResponseSection key={key} title={key} data={value} /> : null)}</div>}
+      </div>
+    </main>
+  );
+}
+const ResponseSection = ({ title, data }: { title: string; data: any }) => (
+  <div className="bg-white/50 shadow-lg rounded-lg p-6">
+    <h2 style={{ color: '#3D2B1F' }} className="text-2xl font-semibold mb-3 capitalize">{title.replace('_', ' ')}</h2>
+    <ul className="list-disc list-inside space-y-2">
+      {Array.isArray(data) ? data.map((item, i) => <li key={i}>{typeof item === 'object' ? item.citation : item}</li>) : Object.entries(data).map(([key, value]) => <li key={key}><strong>{key.replace(/_/g, ' ')}:</strong> {value as string}</li>)}
+    </ul>
+  </div>
+);
+
+# path: lazy-ai/frontend/src/app/api/conversation/route.ts
+import { NextResponse } from 'next/server';
+import axios from 'axios';
+const BACKEND_API_URL = process.env.BACKEND_API_URL;
+export async function POST(request: Request) {
+  if (!BACKEND_API_URL) { return NextResponse.json({ error: 'Backend service is not configured.' }, { status: 500 }); }
+  try {
+    const body = await request.json();
+    const backendResponse = await axios.post(`${BACKEND_API_URL}/v1/conversation`, body);
+    return NextResponse.json(backendResponse.data);
+  } catch (error) {
+    return NextResponse.json({ error: 'Failed to communicate with the backend service.' }, { status: 502 });
+  }
+}
